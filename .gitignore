@@ -1,3 +1,6 @@
 .idea
 /log/
 /pcd/
+/build/
+/install/
+__pycache__/

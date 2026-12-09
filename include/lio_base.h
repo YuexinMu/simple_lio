@@ -7,7 +7,7 @@
 #include <utility>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
-#include <ros/ros.h>
+#include "common/ros_utils.h"
 #include <sophus/se3.hpp>
 
 namespace simple_lio {
@@ -25,7 +25,7 @@ class LioBase {
   using LIOProcessFunc = std::function<void(const LIOOutput&)>;
   using LIOProcessFuncType = LIOProcessFunc;
   virtual ~LioBase() = default;
-  virtual bool Init(ros::NodeHandle& nh) = 0;
+  virtual bool Init(const rclcpp::Node::SharedPtr& node) = 0;
   virtual void Run() = 0;
   virtual void Finish() = 0;
   void SetLIOProcessFunc(LIOProcessFunc callback) {

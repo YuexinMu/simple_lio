@@ -207,3 +207,10 @@ if (GLOG_FOUND)
     mark_as_advanced(FORCE GLOG_INCLUDE_DIR
             GLOG_LIBRARY)
 endif (GLOG_FOUND)
+
+if(GLOG_FOUND AND NOT TARGET Glog::glog)
+  add_library(Glog::glog UNKNOWN IMPORTED)
+  set_target_properties(Glog::glog PROPERTIES
+    IMPORTED_LOCATION "${GLOG_LIBRARIES}"
+    INTERFACE_INCLUDE_DIRECTORIES "${GLOG_INCLUDE_DIRS}")
+endif()

@@ -5,28 +5,24 @@
 #ifndef LIDAR_UTILS_H
 #define LIDAR_UTILS_H
 
-#include <sensor_msgs/LaserScan.h>
-#include <sensor_msgs/MultiEchoLaserScan.h>
-#include <sensor_msgs/PointCloud.h>
-#include <sensor_msgs/PointCloud2.h>
-#include <sensor_msgs/point_cloud_conversion.h>
+#include <sensor_msgs/msg/laser_scan.hpp>
+#include <sensor_msgs/msg/multi_echo_laser_scan.hpp>
+#include <sensor_msgs/msg/point_cloud.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include <pcl/filters/voxel_grid.h>
 #include <pcl_conversions/pcl_conversions.h>
 
 #include "common_lib.h"
-#include "velodyne_msgs/VelodyneScan.h"
 
 /// 雷达扫描的一些消息定义和工具函数
-using Scan2d = sensor_msgs::LaserScan;
-using MultiScan2d = sensor_msgs::MultiEchoLaserScan;
-using PacketsMsg = velodyne_msgs::VelodyneScan;
-using PacketsMsgPtr = boost::shared_ptr<PacketsMsg>;
+using Scan2d = sensor_msgs::msg::LaserScan;
+using MultiScan2d = sensor_msgs::msg::MultiEchoLaserScan;
 
 namespace simple_lio{
 
-inline Scan2d::Ptr MultiToScan2d(MultiScan2d::Ptr mscan) {
-    Scan2d::Ptr scan(new Scan2d);
+inline Scan2d::SharedPtr MultiToScan2d(MultiScan2d::SharedPtr mscan) {
+    Scan2d::SharedPtr scan(new Scan2d);
     scan->header = mscan->header;
     scan->range_max = mscan->range_max;
     scan->range_min = mscan->range_min;
@@ -56,7 +52,7 @@ inline Scan2d::Ptr MultiToScan2d(MultiScan2d::Ptr mscan) {
 }
 
 /// ROS PointCloud2 转通常的pcl PointCloud
-inline CloudPtr PointCloud2ToCloudPtr(sensor_msgs::PointCloud2::Ptr msg) {
+inline CloudPtr PointCloud2ToCloudPtr(sensor_msgs::msg::PointCloud2::SharedPtr msg) {
     CloudPtr cloud(new PointCloudType);
     pcl::fromROSMsg(*msg, *cloud);
     return cloud;

@@ -1,9 +1,8 @@
 #ifndef COMMON_LIB_H
 #define COMMON_LIB_H
 
-#include <eigen_conversions/eigen_msg.h>
-#include <nav_msgs/Odometry.h>
-#include <sensor_msgs/Imu.h>
+#include <nav_msgs/msg/odometry.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 #include <Eigen/Core>
@@ -171,7 +170,7 @@ struct MeasureGroup {
   double lidar_beg_time_ = 0;
   double lidar_end_time_ = 0;
   PointCloudType::Ptr lidar_ = nullptr;
-  std::deque<sensor_msgs::Imu::ConstPtr> imu_;
+  std::deque<sensor_msgs::msg::Imu::ConstSharedPtr> imu_;
 };
 
 /**

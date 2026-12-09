@@ -11,15 +11,17 @@ void PointCloudPreprocess::Set(LidarType lid_type, double bld, int pfilt_num) {
   point_filter_num_ = pfilt_num;
 }
 
-void PointCloudPreprocess::Process(const livox_ros_driver::CustomMsg::ConstPtr &msg, PointCloudType::Ptr &pcl_out) {
+#ifdef SIMPLE_LIO_WITH_LIVOX
+void PointCloudPreprocess::Process(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, PointCloudType::Ptr &pcl_out) {
   AviaHandler(msg);
   cloud_out_.width = cloud_out_.size();
   cloud_out_.height = 1;
   cloud_out_.is_dense = true;
   *pcl_out = cloud_out_;
 }
+#endif
 
-void PointCloudPreprocess::Process(const sensor_msgs::PointCloud2::ConstPtr &msg, PointCloudType::Ptr &pcl_out) {
+void PointCloudPreprocess::Process(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, PointCloudType::Ptr &pcl_out) {
   switch (lidar_type_) {
   case LidarType::OUST64:
     Oust64Handler(msg);
@@ -40,7 +42,8 @@ void PointCloudPreprocess::Process(const sensor_msgs::PointCloud2::ConstPtr &msg
   *pcl_out = cloud_out_;
 }
 
-void PointCloudPreprocess::AviaHandler(const livox_ros_driver::CustomMsg::ConstPtr &msg) {
+#ifdef SIMPLE_LIO_WITH_LIVOX
+void PointCloudPreprocess::AviaHandler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg) {
   cloud_out_.clear();
   cloud_full_.clear();
   const size_t point_count = std::min<size_t>(msg->point_num, msg->points.size());
@@ -66,8 +69,9 @@ void PointCloudPreprocess::AviaHandler(const livox_ros_driver::CustomMsg::ConstP
     cloud_out_.push_back(point);
   }
 }
+#endif
 
-void PointCloudPreprocess::Oust64Handler(const sensor_msgs::PointCloud2::ConstPtr &msg) {
+void PointCloudPreprocess::Oust64Handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg) {
   cloud_out_.clear();
   cloud_full_.clear();
   pcl::PointCloud<ouster_ros::Point> pl_orig;
@@ -101,7 +105,7 @@ void PointCloudPreprocess::Oust64Handler(const sensor_msgs::PointCloud2::ConstPt
   }
 }
 
-void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::PointCloud2::ConstPtr &msg) {
+void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg) {
   cloud_out_.clear();
   cloud_full_.clear();
 
@@ -120,7 +124,7 @@ void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::PointCloud2::Const
   /*****************************************************************/
 
   const bool has_point_time = std::any_of(msg->fields.begin(), msg->fields.end(),
-      [](const sensor_msgs::PointField& field) { return field.name == "time"; });
+      [](const sensor_msgs::msg::PointField& field) { return field.name == "time"; });
   if (has_point_time && pl_orig.points[plsize - 1].time > 0) {
     given_offset_time_ = true;
   } else {

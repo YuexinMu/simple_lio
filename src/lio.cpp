@@ -26,10 +26,11 @@ lio::~lio() {
 }
 
 // init with ros
-bool lio::Init(ros::NodeHandle &nh) {
-  if (!LoadParams(nh)) return false;
+bool lio::Init(const rclcpp::Node::SharedPtr& node) {
+  node_ = node;
+  if (!node_ || !LoadParams(node)) return false;
   int worker_threads = 4;
-  nh.param("mapping/worker_threads", worker_threads, worker_threads);
+  worker_threads = simple_lio::Parameter(node, "mapping.worker_threads", worker_threads);
   if (worker_threads < 1) return false;
   worker_limit_.reset(new tbb::global_control(
       tbb::global_control::max_allowed_parallelism, worker_threads));
@@ -46,6 +47,10 @@ bool lio::Init(ros::NodeHandle &nh) {
 
   LOG(INFO) << "lidar_type " << config_.lidar_type;
   if (config_.lidar_type == 1) {
+#ifndef SIMPLE_LIO_WITH_LIVOX
+    RCLCPP_ERROR(node_->get_logger(), "Livox CustomMsg requires livox_ros_driver2; rebuild with -DWITH_LIVOX=ON");
+    return false;
+#endif
     preprocess_->SetLidarType(LidarType::AVIA);
     LOG(INFO) << "Using AVIA Lidar";
   } else if (config_.lidar_type == 2) {
@@ -108,7 +113,7 @@ bool lio::Init(ros::NodeHandle &nh) {
       [this](state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_data) { ObsModel(s, ekfom_data); },
       config_.max_iteration, epsi.data());
 
-  SubAndPubToROS(nh);
+  SubAndPubToROS(node);
   initialized_ = true;
   return true;
 }
@@ -223,10 +228,10 @@ void lio::Run(){
 }
 
 // callbacks of lidar and imu
-void lio::StandardPCLCallBack(const sensor_msgs::PointCloud2::ConstPtr &msg) {
+void lio::StandardPCLCallBack(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg) {
   mtx_buffer_.lock();
   scan_count_++;
-  if (msg->header.stamp.toSec() < last_timestamp_lidar_) {
+  if (rclcpp::Time(msg->header.stamp).seconds() < last_timestamp_lidar_) {
     LOG(ERROR) << "lidar loop back, clear buffer";
     lidar_buffer_.clear();
     time_buffer_.clear();
@@ -236,22 +241,23 @@ void lio::StandardPCLCallBack(const sensor_msgs::PointCloud2::ConstPtr &msg) {
   PointCloudType::Ptr ptr(new PointCloudType());
   preprocess_->Process(msg, ptr);
   lidar_buffer_.push_back(ptr);
-  time_buffer_.push_back(msg->header.stamp.toSec());
-  last_timestamp_lidar_ = msg->header.stamp.toSec();
+  time_buffer_.push_back(rclcpp::Time(msg->header.stamp).seconds());
+  last_timestamp_lidar_ = rclcpp::Time(msg->header.stamp).seconds();
   mtx_buffer_.unlock();
 }
 
-void lio::LivoxPCLCallBack(const livox_ros_driver::CustomMsg::ConstPtr &msg) {
+#ifdef SIMPLE_LIO_WITH_LIVOX
+void lio::LivoxPCLCallBack(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg) {
   mtx_buffer_.lock();
   scan_count_++;
-  if (msg->header.stamp.toSec() < last_timestamp_lidar_) {
+  if (rclcpp::Time(msg->header.stamp).seconds() < last_timestamp_lidar_) {
     LOG(WARNING) << "lidar loop back, clear buffer";
     lidar_buffer_.clear();
     time_buffer_.clear();
     lidar_pushed_ = false;
   }
 
-  last_timestamp_lidar_ = msg->header.stamp.toSec();
+  last_timestamp_lidar_ = rclcpp::Time(msg->header.stamp).seconds();
 
   if (!config_.time_sync_en && abs(last_timestamp_imu_ - last_timestamp_lidar_) > 10.0 && !imu_buffer_.empty() &&
       !lidar_buffer_.empty()) {
@@ -273,17 +279,18 @@ void lio::LivoxPCLCallBack(const livox_ros_driver::CustomMsg::ConstPtr &msg) {
 
   mtx_buffer_.unlock();
 }
+#endif
 
-void lio::IMUCallBack(const sensor_msgs::Imu::ConstPtr &msg_in) {
+void lio::IMUCallBack(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in) {
   std::lock_guard<std::mutex> lock(mtx_buffer_);
   publish_count_++;
-  sensor_msgs::Imu::Ptr msg(new sensor_msgs::Imu(*msg_in));
+  sensor_msgs::msg::Imu::SharedPtr msg(new sensor_msgs::msg::Imu(*msg_in));
 
   if (abs(timediff_lidar_wrt_imu_) > 0.1 && config_.time_sync_en) {
-    msg->header.stamp = ros::Time().fromSec(timediff_lidar_wrt_imu_ + msg_in->header.stamp.toSec());
+    msg->header.stamp = simple_lio::TimeFromSeconds(timediff_lidar_wrt_imu_ + rclcpp::Time(msg_in->header.stamp).seconds());
   }
 
-  double timestamp = msg->header.stamp.toSec();
+  double timestamp = rclcpp::Time(msg->header.stamp).seconds();
 
   if (timestamp < last_timestamp_imu_) {
     LOG(WARNING) << "imu loop back, clear buffer";
@@ -327,10 +334,10 @@ bool lio::SyncPackages() {
   }
 
   /*** push imu_ data, and pop from imu_ buffer ***/
-  double imu_time = imu_buffer_.front()->header.stamp.toSec();
+  double imu_time = rclcpp::Time(imu_buffer_.front()->header.stamp).seconds();
   measures_.imu_.clear();
   while ((!imu_buffer_.empty()) && (imu_time < lidar_end_time_)) {
-    imu_time = imu_buffer_.front()->header.stamp.toSec();
+    imu_time = rclcpp::Time(imu_buffer_.front()->header.stamp).seconds();
     if (imu_time > lidar_end_time_) break;
     measures_.imu_.push_back(imu_buffer_.front());
     imu_buffer_.pop_front();
@@ -374,7 +381,7 @@ void lio::ObsModel(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         ivox_->GetClosestPoint(point_world, points_near, NUM_MATCH_POINTS);
         point_selected_surf_[i] = points_near.size() >= MIN_NUM_MATCH_POINTS;
       } else{
-        ROS_ERROR("nearest neighbor type is error!");
+        RCLCPP_ERROR(node_->get_logger(), "nearest neighbor type is error!");
         return ;
       }
       if (point_selected_surf_[i]) {
@@ -454,12 +461,17 @@ void lio::ObsModel(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
 
 void lio::Finish() {
   initialized_ = false;
-  sub_pcl_.shutdown();
-  sub_imu_.shutdown();
+  sub_pcl_.reset();
+#ifdef SIMPLE_LIO_WITH_LIVOX
+  sub_livox_.reset();
+#endif
+  sub_imu_.reset();
 }
 
 void lio::Finish(const std::string& log_dir, bool save_path) {
   Finish();
+  if (!save_path || path_.poses.empty()) return;
+  std::filesystem::create_directories(log_dir);
   /**************** save path ****************/
   auto now = std::chrono::system_clock::now();
   std::time_t t = std::chrono::system_clock::to_time_t(now);
@@ -491,25 +503,24 @@ void lio::SetPoseStamp(SopSE3 pose, T &out) {
 }
 
 void lio::PublishPath(const SopSE3& pose) {
-  geometry_msgs::PoseStamped msg_body_pose;
+  geometry_msgs::msg::PoseStamped msg_body_pose;
   SetPoseStamp(pose, msg_body_pose);
-  msg_body_pose.header.stamp = ros::Time().fromSec(lidar_end_time_);
+  msg_body_pose.header.stamp = simple_lio::TimeFromSeconds(lidar_end_time_);
   msg_body_pose.header.frame_id = config_.init_frame;
 
   /*** if path is too large, the rvis will crash ***/
-  path_.header.stamp = ros::Time().fromSec(lidar_end_time_);
+  path_.header.stamp = simple_lio::TimeFromSeconds(lidar_end_time_);
   path_.poses.push_back(msg_body_pose);
 
-  pub_path_.publish(path_);
+  pub_path_->publish(path_);
 }
 
 void lio::PublishOdom(const SopSE3& pose) {
-  odometry_.header.stamp = ros::Time().fromSec(lidar_end_time_);
+  odometry_.header.stamp = simple_lio::TimeFromSeconds(lidar_end_time_);
   SetPoseStamp(pose, odometry_.pose);
-  pub_odom_.publish(odometry_);
+  pub_odom_->publish(odometry_);
 
-  static tf2_ros::TransformBroadcaster br;
-  geometry_msgs::TransformStamped transform;
+  geometry_msgs::msg::TransformStamped transform;
 
   transform.header.stamp = odometry_.header.stamp;
   transform.header.frame_id = config_.init_frame;
@@ -520,31 +531,31 @@ void lio::PublishOdom(const SopSE3& pose) {
   transform.transform.translation.z = odometry_.pose.pose.position.z;
   transform.transform.rotation = odometry_.pose.pose.orientation;
 
-  br.sendTransform(transform);
+  tf_broadcaster_->sendTransform(transform);
 
 }
 
 void lio::PublishPointCloud(const CloudPtr& cloud, std::string frame_id,
-                                const ros::Publisher& pub) {
+                                const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr& pub) {
   CloudPtr po{new PointCloudType()};
   size_t size = cloud->points.size();
   po->points.resize(size);
   po->points = cloud->points;
 
-  sensor_msgs::PointCloud2 laserCloudmsg;
+  sensor_msgs::msg::PointCloud2 laserCloudmsg;
   pcl::toROSMsg(*po, laserCloudmsg);
-  laserCloudmsg.header.stamp = ros::Time().fromSec(lidar_end_time_);
+  laserCloudmsg.header.stamp = simple_lio::TimeFromSeconds(lidar_end_time_);
   laserCloudmsg.header.frame_id = std::move(frame_id);
-  pub.publish(laserCloudmsg);
+  pub->publish(laserCloudmsg);
 }
 
 void lio::PublishLaserScan(const CloudPtr& cloud, std::string frame_id,
-                           const ros::Publisher& pub){
+                           const rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr& pub){
   if(preprocess_->GetLidarType() == LidarType::AVIA){
-    ROS_WARN_ONCE("AVIA lidar type don't support publish laser scan!");
+    RCLCPP_WARN_ONCE(node_->get_logger(), "AVIA lidar type don't support publish laser scan!");
     return;
   }
-  sensor_msgs::LaserScan scan_msg;
+  sensor_msgs::msg::LaserScan scan_msg;
   scan_msg.angle_min = -M_PI;
   scan_msg.angle_max = M_PI;
   scan_msg.angle_increment = float(2.0 * M_PI / (float)config_.scan_width);
@@ -584,14 +595,14 @@ void lio::PublishLaserScan(const CloudPtr& cloud, std::string frame_id,
 
     // overwrite range at laserscan ray if new range is smaller
     int index = (int)((angle - scan_msg.angle_min) / scan_msg.angle_increment);
-    if (range < scan_msg.ranges[index]) {
+    if (index >= 0 && static_cast<size_t>(index) < ranges_size && range < scan_msg.ranges[index]) {
       scan_msg.ranges[index] = (float)range;
     }
   }
 
-  scan_msg.header.stamp = ros::Time().fromSec(lidar_end_time_);
+  scan_msg.header.stamp = simple_lio::TimeFromSeconds(lidar_end_time_);
   scan_msg.header.frame_id = std::move(frame_id);
-  pub.publish(scan_msg);
+  pub->publish(scan_msg);
 }
 
 SopSE3 lio::State2SE3(state_ikfom state){
@@ -603,10 +614,9 @@ SopSE3 lio::IMU2Base(const SopSE3& state_imu){
   if (config_.base_frame == config_.body_frame) return state_imu;
   SopSE3 trans_pose = state_imu;
   if(!get_lidar_base_trans_){
-    static tf2_ros::TransformListener tf_listener(tf_buffer_);
     try {
       lidar_base_link_trans_ =
-          tf_buffer_.lookupTransform(config_.base_frame, config_.body_frame, ros::Time(0));
+          tf_buffer_->lookupTransform(config_.base_frame, config_.body_frame, tf2::TimePointZero);
       get_lidar_base_trans_ = true;
       Vec3d t(lidar_base_link_trans_.transform.translation.x,
               lidar_base_link_trans_.transform.translation.y,
@@ -616,12 +626,12 @@ SopSE3 lio::IMU2Base(const SopSE3& state_imu){
               lidar_base_link_trans_.transform.rotation.y,
               lidar_base_link_trans_.transform.rotation.z);
       base_lidar_trans_ = SopSE3(q, t);
-      ROS_INFO_STREAM("Get " << config_.base_frame << " to " << config_.body_frame
+      RCLCPP_INFO_STREAM(node_->get_logger(), "Get " << config_.base_frame << " to " << config_.body_frame
                              << " successful." << std::endl);
     }
     catch (tf2::TransformException &ex) {
       get_lidar_base_trans_ = false;
-      ROS_WARN_ONCE("%s", ex.what());
+      RCLCPP_WARN_ONCE(node_->get_logger(), "%s", ex.what());
     }
   }
   if(get_lidar_base_trans_){
@@ -630,18 +640,18 @@ SopSE3 lio::IMU2Base(const SopSE3& state_imu){
   return trans_pose;
 }
 
-void lio::PublishFrameEffectWorld(const ros::Publisher &pub_laser_cloud_effect_world) {
+void lio::PublishFrameEffectWorld(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr& pub_laser_cloud_effect_world) {
   unsigned long size = corr_pts_.size();
   PointCloudType::Ptr laser_cloud(new PointCloudType(size, 1));
 
   for (int i = 0; i < size; i++) {
     PointBodyToWorld(corr_pts_[i].head<3>(), &laser_cloud->points[i]);
   }
-  sensor_msgs::PointCloud2 laserCloudmsg;
+  sensor_msgs::msg::PointCloud2 laserCloudmsg;
   pcl::toROSMsg(*laser_cloud, laserCloudmsg);
-  laserCloudmsg.header.stamp = ros::Time().fromSec(lidar_end_time_);
+  laserCloudmsg.header.stamp = simple_lio::TimeFromSeconds(lidar_end_time_);
   laserCloudmsg.header.frame_id = "camera_init";
-  pub_laser_cloud_effect_world.publish(laserCloudmsg);
+  pub_laser_cloud_effect_world->publish(laserCloudmsg);
 }
 
 
@@ -766,35 +776,41 @@ void lio::MapIncremental(){
   }
 }
 
-void lio::SubAndPubToROS(ros::NodeHandle &nh){
+void lio::SubAndPubToROS(const rclcpp::Node::SharedPtr& node) {
+  // Best-effort subscribers accept both reliable bags and sensor publishers.
+  auto lidar_qos = rclcpp::SensorDataQoS().keep_last(100);
+  auto imu_qos = rclcpp::SensorDataQoS().keep_last(2000);
   if (preprocess_->GetLidarType() == LidarType::AVIA) {
-    sub_pcl_ = nh.subscribe<livox_ros_driver::CustomMsg>(config_.lid_topic,
-                                                        200000, [this](const livox_ros_driver::CustomMsg::ConstPtr &msg)
-                                                        { LivoxPCLCallBack(msg); });
+#ifdef SIMPLE_LIO_WITH_LIVOX
+    sub_livox_ = node->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+        config_.lid_topic, lidar_qos,
+        [this](livox_ros_driver2::msg::CustomMsg::ConstSharedPtr msg) { LivoxPCLCallBack(msg); });
+#endif
   } else {
-    sub_pcl_ = nh.subscribe<sensor_msgs::PointCloud2>(config_.lid_topic,
-                                                     200000, [this](const sensor_msgs::PointCloud2::ConstPtr &msg)
-                                                     { StandardPCLCallBack(msg); });
+    sub_pcl_ = node->create_subscription<sensor_msgs::msg::PointCloud2>(
+        config_.lid_topic, lidar_qos,
+        [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { StandardPCLCallBack(msg); });
   }
-  sub_imu_ = nh.subscribe<sensor_msgs::Imu>(config_.imu_topic,
-                                           200000,[this](const sensor_msgs::Imu::ConstPtr &msg)
-                                           { IMUCallBack(msg); });
+  sub_imu_ = node->create_subscription<sensor_msgs::msg::Imu>(
+      config_.imu_topic, imu_qos,
+      [this](sensor_msgs::msg::Imu::ConstSharedPtr msg) { IMUCallBack(msg); });
 
-  path_.header.stamp = ros::Time::now();
+  path_.header.stamp = node->now();
   path_.header.frame_id = config_.init_frame;
-  
   odometry_.header.frame_id = config_.init_frame;
   odometry_.child_frame_id = config_.base_frame;
-  
-  pub_odom_ = nh.advertise<nav_msgs::Odometry>(config_.odom_topic, 100);
-  pub_path_ = nh.advertise<nav_msgs::Path>(config_.path_topic, 100);
-  pub_point_cloud_world_ = nh.advertise<sensor_msgs::PointCloud2>(config_.cloud_world_topic, 10);
-  pub_point_cloud_imu_ = nh.advertise<sensor_msgs::PointCloud2>(config_.cloud_imu_topic, 10);
-  pub_laser_scan_imu_ = nh.advertise<sensor_msgs::LaserScan>(config_.scan_imu_topic, 10);
+  pub_odom_ = node->create_publisher<nav_msgs::msg::Odometry>(config_.odom_topic, 20);
+  pub_path_ = node->create_publisher<nav_msgs::msg::Path>(config_.path_topic, rclcpp::QoS(1).transient_local());
+  pub_point_cloud_world_ = node->create_publisher<sensor_msgs::msg::PointCloud2>(config_.cloud_world_topic, 10);
+  pub_point_cloud_imu_ = node->create_publisher<sensor_msgs::msg::PointCloud2>(config_.cloud_imu_topic, 10);
+  pub_laser_scan_imu_ = node->create_publisher<sensor_msgs::msg::LaserScan>(config_.scan_imu_topic, 10);
+  tf_buffer_ = std::make_unique<tf2_ros::Buffer>(node->get_clock());
+  tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_, node, false);
+  tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(node);
 }
 
 void lio::SavePathTum(const std::string file_name,
-                            const nav_msgs::Path& path) {
+                            const nav_msgs::msg::Path& path) {
   std::ofstream ofs;
   ofs.open(file_name, std::ios::out);
   if (!ofs.is_open()) {
@@ -805,7 +821,7 @@ void lio::SavePathTum(const std::string file_name,
   // tum trajectory format
   //  ofs << "#timestamp x y z q_x q_y q_z q_w" << std::endl;
   for (const auto& p : path.poses) {
-    ofs << std::fixed << std::setprecision(6) << p.header.stamp.toSec() << " "
+    ofs << std::fixed << std::setprecision(6) << rclcpp::Time(p.header.stamp).seconds() << " "
         << std::setprecision(15) << p.pose.position.x << " "
         << p.pose.position.y << " " << p.pose.position.z << " "
         << p.pose.orientation.x << " " << p.pose.orientation.y << " "
@@ -816,122 +832,121 @@ void lio::SavePathTum(const std::string file_name,
 }
 
 void lio::SavePcd(size_t id, CloudPtr point_cloud){
-  std::string file_name = std::string(ROOT_DIR) + "pcd/pcd_world_" +
+  std::string file_name = pcd_dir_ + "/pcd_world_" +
                           std::to_string(id) + ".pcd";
+  std::filesystem::create_directories(pcd_dir_);
   pcl::PCDWriter pcd_writer;
   pcd_writer.writeBinary(file_name, *point_cloud);
 }
 
-bool lio::LoadParams(ros::NodeHandle &nh){
-  // get params from param server
+bool lio::LoadParams(const rclcpp::Node::SharedPtr& node){
+  pcd_dir_ = Parameter<std::string>(node, "pcd_save.directory", "pcd");
+  // Declare node-local startup parameters.
   // common params
-  nh.param<std::string>("lio_base/lidar_topic", config_.lid_topic, "/livox/lidar");
-  nh.param<std::string>("lio_base/imu_topic", config_.imu_topic, "/livox/imu");
-  nh.param<bool>("lio_base/time_sync_en", config_.time_sync_en, false);
+  config_.lid_topic = simple_lio::Parameter<std::string>(node, "lio_base.lidar_topic", "/livox/lidar");
+  config_.imu_topic = simple_lio::Parameter<std::string>(node, "lio_base.imu_topic", "/livox/imu");
+  config_.time_sync_en = simple_lio::Parameter<bool>(node, "lio_base.time_sync_en", false);
   
-  nh.param<int>("lio_base/lidar_type", config_.lidar_type, 1);
-  nh.param<int>("lio_base/scan_line", config_.scan_line, 16);
-  nh.param<double>("lio_base/blind", config_.blind, 0.01);
-  nh.param<float>("lio_base/time_scale", config_.time_scale, 1e-3);
+  config_.lidar_type = simple_lio::Parameter<int>(node, "lio_base.lidar_type", 1);
+  config_.scan_line = simple_lio::Parameter<int>(node, "lio_base.scan_line", 16);
+  config_.blind = simple_lio::Parameter<double>(node, "lio_base.blind", 0.01);
+  config_.time_scale = simple_lio::Parameter<float>(node, "lio_base.time_scale", 1e-3);
 
-  nh.param<double>("lio_base/gyr_cov", config_.gyr_cov, 0.1);
-  nh.param<double>("lio_base/acc_cov", config_.acc_cov, 0.1);
-  nh.param<double>("lio_base/b_gyr_cov", config_.b_gyr_cov, 0.0001);
-  nh.param<double>("lio_base/b_acc_cov", config_.b_acc_cov, 0.0001);
+  config_.gyr_cov = simple_lio::Parameter<double>(node, "lio_base.gyr_cov", 0.1);
+  config_.acc_cov = simple_lio::Parameter<double>(node, "lio_base.acc_cov", 0.1);
+  config_.b_gyr_cov = simple_lio::Parameter<double>(node, "lio_base.b_gyr_cov", 0.0001);
+  config_.b_acc_cov = simple_lio::Parameter<double>(node, "lio_base.b_acc_cov", 0.0001);
 
-  nh.param<std::vector<double>>("lio_base/extrinsic_T", config_.extrinsic_T, std::vector<double>());
-  nh.param<std::vector<double>>("lio_base/extrinsic_R", config_.extrinsic_R, std::vector<double>());
+  config_.extrinsic_T = simple_lio::Parameter<std::vector<double>>(node, "lio_base.extrinsic_T", std::vector<double>());
+  config_.extrinsic_R = simple_lio::Parameter<std::vector<double>>(node, "lio_base.extrinsic_R", std::vector<double>());
 
-  nh.param<int>("lio_base/point_filter_num", config_.point_filter_num, 2);
-  nh.param<float>("lio_base/filter_size_surf", config_.filter_size_surf, 0.5);
-  nh.param<bool>("lio_base/feature_extract_enable", config_.feature_extract_enable, false);
+  config_.point_filter_num = simple_lio::Parameter<int>(node, "lio_base.point_filter_num", 2);
+  config_.filter_size_surf = simple_lio::Parameter<float>(node, "lio_base.filter_size_surf", 0.5);
+  config_.feature_extract_enable = simple_lio::Parameter<bool>(node, "lio_base.feature_extract_enable", false);
 
   // filter params
-  nh.param<float>("lio_base/filter_size_map", config_.filter_size_map, 0.0);
-  nh.param<bool>("lio_base/extrinsic_est_en", config_.extrinsic_est_en, true);
-  nh.param<float>("lio_base/plane_threshold", config_.plane_threshold, 0.1);
-  nh.param<int>("lio_base/max_iteration", config_.max_iteration, 4);
+  config_.filter_size_map = simple_lio::Parameter<float>(node, "lio_base.filter_size_map", 0.0);
+  config_.extrinsic_est_en = simple_lio::Parameter<bool>(node, "lio_base.extrinsic_est_en", true);
+  config_.plane_threshold = simple_lio::Parameter<float>(node, "lio_base.plane_threshold", 0.1);
+  config_.max_iteration = simple_lio::Parameter<int>(node, "lio_base.max_iteration", 4);
 
-  nh.param<int>("lio_base/nearest_neighbor_type", config_.nn_type, 1);
+  config_.nn_type = simple_lio::Parameter<int>(node, "lio_base.nearest_neighbor_type", 1);
 
   // frame info params
-  nh.param<std::string>("lio_base/body_frame", config_.body_frame, "body");
-  nh.param<std::string>("lio_base/init_frame", config_.init_frame, "camera_init");
-  nh.param<std::string>("lio_base/base_frame", config_.base_frame, "base_link");
-  nh.param<std::string>("lio_base/odom_topic", config_.odom_topic, "odometry");
-  nh.param<std::string>("lio_base/path_topic", config_.path_topic, "path");
-  nh.param<std::string>("lio_base/cloud_world_topic", config_.cloud_world_topic, "cloud_registered_world");
-  nh.param<std::string>("lio_base/cloud_imu_topic", config_.cloud_imu_topic, "cloud_registered_imu");
-  nh.param<std::string>("lio_base/scan_imu_topic", config_.scan_imu_topic, "scan_imu");
-  nh.param<bool>("lio_base/pub_use_dataset_time", config_.pub_use_dataset_time, false);
+  config_.body_frame = simple_lio::Parameter<std::string>(node, "lio_base.body_frame", "body");
+  config_.init_frame = simple_lio::Parameter<std::string>(node, "lio_base.init_frame", "camera_init");
+  config_.base_frame = simple_lio::Parameter<std::string>(node, "lio_base.base_frame", config_.body_frame);
+  config_.odom_topic = simple_lio::Parameter<std::string>(node, "lio_base.odom_topic", "odometry");
+  config_.path_topic = simple_lio::Parameter<std::string>(node, "lio_base.path_topic", "path");
+  config_.cloud_world_topic = simple_lio::Parameter<std::string>(node, "lio_base.cloud_world_topic", "cloud_registered_world");
+  config_.cloud_imu_topic = simple_lio::Parameter<std::string>(node, "lio_base.cloud_imu_topic", "cloud_registered_imu");
+  config_.scan_imu_topic = simple_lio::Parameter<std::string>(node, "lio_base.scan_imu_topic", "scan_imu");
+  config_.pub_use_dataset_time = simple_lio::Parameter<bool>(node, "lio_base.pub_use_dataset_time", false);
 
-  nh.param<bool>("lio_base/pub_dense", config_.pub_dense, false);
-  nh.param<bool>("lio_base/save_pcd", config_.save_pcd, false);
+  config_.pub_dense = simple_lio::Parameter<bool>(node, "lio_base.pub_dense", false);
+  config_.save_pcd = simple_lio::Parameter<bool>(node, "lio_base.save_pcd", false);
 
   // ivox params
-  nh.param<float>("faster_lio/ivox_grid_resolution", config_.resolution, 0.2);
-  nh.param<int>("faster_lio/ivox_nearby_type", config_.nearby_type, 18);
+  config_.resolution = simple_lio::Parameter<float>(node, "faster_lio.ivox_grid_resolution", 0.2);
+  config_.nearby_type = simple_lio::Parameter<int>(node, "faster_lio.ivox_nearby_type", 18);
 
-  nh.param<double>("scan/max_height", config_.max_height, 1.0);
-  nh.param<double>("scan/min_height", config_.min_height, -0.2);
-  nh.param<float>("scan/range_max", config_.range_max, 200.0);
-  nh.param<float>("scan/range_min", config_.range_min, 0.0);
-  nh.param<int>("scan/scan_frequency", config_.scan_frequency, 10);
-  nh.param<int>("scan/scan_width", config_.scan_width, 2048);
+  config_.max_height = simple_lio::Parameter<double>(node, "scan.max_height", 1.0);
+  config_.min_height = simple_lio::Parameter<double>(node, "scan.min_height", -0.2);
+  config_.range_max = simple_lio::Parameter<float>(node, "scan.range_max", 200.0);
+  config_.range_min = simple_lio::Parameter<float>(node, "scan.range_min", 0.0);
+  config_.scan_frequency = simple_lio::Parameter<int>(node, "scan.scan_frequency", 10);
+  config_.scan_width = simple_lio::Parameter<int>(node, "scan.scan_width", 2048);
 
   // Modern configuration overrides the legacy names above.
-  nh.getParam("common/lid_topic", config_.lid_topic);
-  nh.getParam("common/imu_topic", config_.imu_topic);
-  nh.getParam("common/time_sync_en", config_.time_sync_en);
-  nh.getParam("preprocess/lidar_type", config_.lidar_type);
-  nh.getParam("preprocess/scan_line", config_.scan_line);
-  nh.getParam("preprocess/blind", config_.blind);
-  nh.getParam("preprocess/time_scale", config_.time_scale);
-  nh.getParam("mapping/acc_cov", config_.acc_cov);
-  nh.getParam("mapping/gyr_cov", config_.gyr_cov);
-  nh.getParam("mapping/b_acc_cov", config_.b_acc_cov);
-  nh.getParam("mapping/b_gyr_cov", config_.b_gyr_cov);
-  nh.getParam("mapping/extrinsic_T", config_.extrinsic_T);
-  nh.getParam("mapping/extrinsic_R", config_.extrinsic_R);
-  nh.getParam("mapping/extrinsic_est_en", config_.extrinsic_est_en);
-  nh.getParam("point_filter_num", config_.point_filter_num);
-  nh.getParam("filter_size_surf", config_.filter_size_surf);
-  nh.getParam("filter_size_map", config_.filter_size_map);
-  nh.getParam("feature_extract_enable", config_.feature_extract_enable);
-  nh.getParam("esti_plane_threshold", config_.plane_threshold);
-  nh.getParam("max_iteration", config_.max_iteration);
-  nh.getParam("nearest_neighbor_type", config_.nn_type);
-  nh.getParam("ivox_grid_resolution", config_.resolution);
-  nh.getParam("ivox_nearby_type", config_.nearby_type);
-  nh.getParam("common/world_frame", config_.init_frame);
-  nh.getParam("common/imu_frame", config_.body_frame);
-  nh.getParam("publish/tf_world_frame", config_.init_frame);
-  nh.getParam("publish/tf_imu_frame", config_.body_frame);
-  nh.getParam("publish/odom_topic", config_.odom_topic);
-  nh.getParam("publish/path_topic", config_.path_topic);
-  nh.getParam("publish/cloud_world_topic", config_.cloud_world_topic);
-  nh.getParam("publish/cloud_body_topic", config_.cloud_imu_topic);
-  nh.getParam("publish/dense_publish_en", config_.pub_dense);
-  nh.getParam("pcd_save/pcd_save_en", config_.save_pcd);
-  nh.param("publish/scan_publish_en", scan_publish_en_, true);
-  nh.param("publish/scan_bodyframe_pub_en", body_publish_en_, true);
-  nh.param("publish/scan_2d_publish_en", scan_2d_publish_en_, true);
-  nh.param("publish/path_en", path_publish_en_, true);
+  config_.lid_topic = simple_lio::Parameter(node, "common.lid_topic", config_.lid_topic);
+  config_.imu_topic = simple_lio::Parameter(node, "common.imu_topic", config_.imu_topic);
+  config_.time_sync_en = simple_lio::Parameter(node, "common.time_sync_en", config_.time_sync_en);
+  config_.lidar_type = simple_lio::Parameter(node, "preprocess.lidar_type", config_.lidar_type);
+  config_.scan_line = simple_lio::Parameter(node, "preprocess.scan_line", config_.scan_line);
+  config_.blind = simple_lio::Parameter(node, "preprocess.blind", config_.blind);
+  config_.time_scale = simple_lio::Parameter(node, "preprocess.time_scale", config_.time_scale);
+  config_.acc_cov = simple_lio::Parameter(node, "mapping.acc_cov", config_.acc_cov);
+  config_.gyr_cov = simple_lio::Parameter(node, "mapping.gyr_cov", config_.gyr_cov);
+  config_.b_acc_cov = simple_lio::Parameter(node, "mapping.b_acc_cov", config_.b_acc_cov);
+  config_.b_gyr_cov = simple_lio::Parameter(node, "mapping.b_gyr_cov", config_.b_gyr_cov);
+  config_.extrinsic_T = simple_lio::Parameter(node, "mapping.extrinsic_T", config_.extrinsic_T);
+  config_.extrinsic_R = simple_lio::Parameter(node, "mapping.extrinsic_R", config_.extrinsic_R);
+  config_.extrinsic_est_en = simple_lio::Parameter(node, "mapping.extrinsic_est_en", config_.extrinsic_est_en);
+  config_.point_filter_num = simple_lio::Parameter(node, "point_filter_num", config_.point_filter_num);
+  config_.filter_size_surf = simple_lio::Parameter(node, "filter_size_surf", config_.filter_size_surf);
+  config_.filter_size_map = simple_lio::Parameter(node, "filter_size_map", config_.filter_size_map);
+  config_.feature_extract_enable = simple_lio::Parameter(node, "feature_extract_enable", config_.feature_extract_enable);
+  config_.plane_threshold = simple_lio::Parameter(node, "esti_plane_threshold", config_.plane_threshold);
+  config_.max_iteration = simple_lio::Parameter(node, "max_iteration", config_.max_iteration);
+  config_.nn_type = simple_lio::Parameter(node, "nearest_neighbor_type", config_.nn_type);
+  config_.resolution = simple_lio::Parameter(node, "ivox_grid_resolution", config_.resolution);
+  config_.nearby_type = simple_lio::Parameter(node, "ivox_nearby_type", config_.nearby_type);
+  config_.init_frame = simple_lio::Parameter(node, "common.world_frame", config_.init_frame);
+  config_.body_frame = simple_lio::Parameter(node, "common.imu_frame", config_.body_frame);
+  config_.init_frame = simple_lio::Parameter(node, "publish.tf_world_frame", config_.init_frame);
+  config_.body_frame = simple_lio::Parameter(node, "publish.tf_imu_frame", config_.body_frame);
+  config_.odom_topic = simple_lio::Parameter(node, "publish.odom_topic", config_.odom_topic);
+  config_.path_topic = simple_lio::Parameter(node, "publish.path_topic", config_.path_topic);
+  config_.cloud_world_topic = simple_lio::Parameter(node, "publish.cloud_world_topic", config_.cloud_world_topic);
+  config_.cloud_imu_topic = simple_lio::Parameter(node, "publish.cloud_body_topic", config_.cloud_imu_topic);
+  config_.pub_dense = simple_lio::Parameter(node, "publish.dense_publish_en", config_.pub_dense);
+  config_.save_pcd = simple_lio::Parameter(node, "pcd_save.pcd_save_en", config_.save_pcd);
+  scan_publish_en_ = simple_lio::Parameter(node, "publish.scan_publish_en", true);
+  body_publish_en_ = simple_lio::Parameter(node, "publish.scan_bodyframe_pub_en", true);
+  scan_2d_publish_en_ = simple_lio::Parameter(node, "publish.scan_2d_publish_en", true);
+  path_publish_en_ = simple_lio::Parameter(node, "publish.path_en", true);
   if (config_.extrinsic_T.size() != 3 || config_.extrinsic_R.size() != 9 ||
       config_.point_filter_num < 1 || config_.scan_line < 1 ||
       !std::isfinite(config_.filter_size_surf) || config_.filter_size_surf <= 0 ||
       !std::isfinite(config_.filter_size_map) || config_.filter_size_map <= 0 ||
       !std::isfinite(config_.resolution) || config_.resolution <= 0 ||
       config_.max_iteration < 1) {
-    ROS_ERROR("Invalid frontend extrinsics, scan parameters or map resolution");
+    RCLCPP_ERROR(node_->get_logger(), "Invalid frontend extrinsics, scan parameters or map resolution");
     return false;
   }
   return true;
 }
 
-bool lio::LoadParamsFromYAML(const std::string &yaml){
-  return true;
-}
 
 void lio::PrintState(const state_ikfom &s){
   LOG(INFO) << "state r: " << s.rot.coeffs().transpose() << ", t: " << s.pos.transpose()

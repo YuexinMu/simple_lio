@@ -4,14 +4,18 @@
 
 #pragma once
 
-#include <livox_ros_driver/CustomMsg.h>
-#include <nav_msgs/Path.h>
+#ifdef SIMPLE_LIO_WITH_LIVOX
+#include <livox_ros_driver2/msg/custom_msg.hpp>
+#endif
+#include <nav_msgs/msg/path.hpp>
 #include <pcl/filters/voxel_grid.h>
-#include <ros/ros.h>
-#include <sensor_msgs/PointCloud2.h>
-#include <sensor_msgs/LaserScan.h>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
 #include <tf2_ros/transform_listener.h>
-#include <geometry_msgs/TransformStamped.h>
+#include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/buffer.h>
+#include <geometry_msgs/msg/transform_stamped.hpp>
 #include <condition_variable>
 #include <thread>
 #include <tbb/global_control.h>
@@ -103,27 +107,29 @@ public:
   ~lio();
 
   // init with ros
-  bool Init(ros::NodeHandle &nh) override;
+  bool Init(const rclcpp::Node::SharedPtr& node) override;
 
   void Run() override;
   // Stop embedded operation without creating standalone output files.
   void Finish() override;
 
   // callbacks of lidar and imu
-  void StandardPCLCallBack(const sensor_msgs::PointCloud2::ConstPtr &msg);
-  void LivoxPCLCallBack(const livox_ros_driver::CustomMsg::ConstPtr &msg);
-  void IMUCallBack(const sensor_msgs::Imu::ConstPtr &msg_in);
+  void StandardPCLCallBack(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg);
+#ifdef SIMPLE_LIO_WITH_LIVOX
+  void LivoxPCLCallBack(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg);
+#endif
+  void IMUCallBack(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in);
 
   // sync lidar with imu
   bool SyncPackages();
 
   void ObsModel(state_ikfom &state_ikf, esekfom::dyn_share_datastruct<double> &ekfom_data);
   void Finish(const std::string& log_dir, bool save_path = true);
-  void SavePathTum(const std::string file_name, const nav_msgs::Path& path);
+  void SavePathTum(const std::string file_name, const nav_msgs::msg::Path& path);
   void SavePcd(CloudPtr cloud_ptr);
 
   // debug save / show
-  void PublishFrameEffectWorld(const ros::Publisher &pub_laser_cloud_effect_world);
+  void PublishFrameEffectWorld(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr& pub_laser_cloud_effect_world);
 
 private:
   template <typename T>
@@ -131,9 +137,9 @@ private:
   void PublishPath(const SopSE3& pose);
   void PublishOdom(const SopSE3& pose);
   void PublishPointCloud(const CloudPtr& cloud, std::string frame_id,
-                         const ros::Publisher& pub);
+                         const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr& pub);
   void PublishLaserScan(const CloudPtr& cloud, std::string frame_id,
-                         const ros::Publisher& pub);
+                         const rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr& pub);
 
   SopSE3 State2SE3(state_ikfom state);
   SopSE3 IMU2Base(const SopSE3& state_imu);
@@ -146,11 +152,10 @@ private:
 
   void MapIncremental();
 
-  void SubAndPubToROS(ros::NodeHandle &nh);
+  void SubAndPubToROS(const rclcpp::Node::SharedPtr& node);
   void SavePcd(size_t id, CloudPtr point_cloud);
 
-  bool LoadParams(ros::NodeHandle &nh);
-  bool LoadParamsFromYAML(const std::string &yaml);
+  bool LoadParams(const rclcpp::Node::SharedPtr& node);
 
   void PrintState(const state_ikfom &s);
 
@@ -180,26 +185,31 @@ private:
   std::vector<uint8_t> point_selected_surf_;        // independent writes by matching workers
   VVec4F plane_coef_;                         // plane coeffs
 
-  ros::Publisher pub_odom_;
-  ros::Subscriber sub_pcl_, sub_imu_;
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom_;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl_;
+#ifdef SIMPLE_LIO_WITH_LIVOX
+  rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_livox_;
+#endif
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu_;
   std::unique_ptr<tbb::global_control> worker_limit_;
   bool initialized_ = false;
   bool scan_publish_en_ = true;
   bool body_publish_en_ = true;
   bool scan_2d_publish_en_ = true;
   bool path_publish_en_ = true;
-  ros::Publisher pub_path_;
-  ros::Publisher pub_point_cloud_world_;
-  ros::Publisher pub_point_cloud_imu_;
-  ros::Publisher pub_laser_scan_imu_;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_path_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_point_cloud_world_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_point_cloud_imu_;
+  rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr pub_laser_scan_imu_;
 
-  nav_msgs::Odometry odometry_;
-  nav_msgs::Path path_;
+  nav_msgs::msg::Odometry odometry_;
+  nav_msgs::msg::Path path_;
 
   std::mutex mtx_buffer_;
   std::deque<double> time_buffer_;
   std::deque<PointCloudType::Ptr> lidar_buffer_;
-  std::deque<sensor_msgs::Imu::ConstPtr> imu_buffer_;
+  std::deque<sensor_msgs::msg::Imu::ConstSharedPtr> imu_buffer_;
 
   /// options
   double timediff_lidar_wrt_imu_ = 0.0;
@@ -208,8 +218,11 @@ private:
   double last_timestamp_imu_ = -1.0;
   double first_lidar_time_ = 0.0;
   bool lidar_pushed_ = false;
-  tf2_ros::Buffer tf_buffer_;
-  geometry_msgs::TransformStamped lidar_base_link_trans_;
+  std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
+  std::string pcd_dir_;
+  geometry_msgs::msg::TransformStamped lidar_base_link_trans_;
   SopSE3 base_lidar_trans_;
 
   /// statistics and flags ///
