@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>simple_lio</name>
-  <version>0.0.0</version>
+  <version>0.1.0</version>
   <description>
     This is a modified version of Faster-LIO and Fast-LIO2.
     The original algorithm are described in those following papers:
@@ -25,6 +25,15 @@
   <depend>pcl_ros</depend>
   <depend>message_generation</depend>
   <depend>message_runtime</depend>
+
+  <depend>eigen_conversions</depend>
+  <depend>eigen</depend>
+  <depend>sophus</depend>
+  <depend>libgoogle-glog-dev</depend>
+  <depend>libgflags-dev</depend>
+  <depend>tbb</depend>
+  <exec_depend>rviz</exec_depend>
+  <exec_depend>roslib</exec_depend>
 
   <test_depend>rostest</test_depend>
   <test_depend>rosbag</test_depend>

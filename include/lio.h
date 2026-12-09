@@ -14,6 +14,8 @@
 #include <geometry_msgs/TransformStamped.h>
 #include <condition_variable>
 #include <thread>
+#include <tbb/global_control.h>
+#include "lio_base.h"
 
 #include "common/imu_processing.hpp"
 #include "ivox3d/ivox3d.h"
@@ -92,7 +94,7 @@ struct SimpleLioConfig {
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 };
 
-class lio{
+class lio : public LioBase {
 EIGEN_MAKE_ALIGNED_OPERATOR_NEW;
 public:
   using IVoxType = ivox3d::IVox<3, ivox3d::IVoxNodeType::DEFAULT, PointType>;
@@ -101,9 +103,11 @@ public:
   ~lio();
 
   // init with ros
-  bool Init(ros::NodeHandle &nh);
+  bool Init(ros::NodeHandle &nh) override;
 
-  void Run();
+  void Run() override;
+  // Stop embedded operation without creating standalone output files.
+  void Finish() override;
 
   // callbacks of lidar and imu
   void StandardPCLCallBack(const sensor_msgs::PointCloud2::ConstPtr &msg);
@@ -173,10 +177,17 @@ private:
   VVec4F corr_norm_;                          // inlier plane norms
   pcl::VoxelGrid<PointType> voxel_scan_;            // voxel filter for current scan
   std::vector<float> residuals_;                    // point-to-plane residuals
-  std::vector<bool> point_selected_surf_;           // selected points
+  std::vector<uint8_t> point_selected_surf_;        // independent writes by matching workers
   VVec4F plane_coef_;                         // plane coeffs
 
   ros::Publisher pub_odom_;
+  ros::Subscriber sub_pcl_, sub_imu_;
+  std::unique_ptr<tbb::global_control> worker_limit_;
+  bool initialized_ = false;
+  bool scan_publish_en_ = true;
+  bool body_publish_en_ = true;
+  bool scan_2d_publish_en_ = true;
+  bool path_publish_en_ = true;
   ros::Publisher pub_path_;
   ros::Publisher pub_point_cloud_world_;
   ros::Publisher pub_point_cloud_imu_;

@@ -37,12 +37,12 @@ int main(int argc, char **argv) {
   signal(SIGINT, SigHandle);
 
   auto lio_mapping = std::make_shared<simple_lio::lio>();
-  lio_mapping->Init(nh);
+  if (!lio_mapping->Init(nh)) return 1;
 
-  ros::AsyncSpinner spinner(32);
+  ros::AsyncSpinner spinner(4);
   spinner.start();
 
-  ros::Rate rate(5000);
+  ros::WallRate rate(5000);
   while (ros::ok()) {
     if (FLAG_EXIT) {
       break;
@@ -51,8 +51,8 @@ int main(int argc, char **argv) {
     rate.sleep();
   }
 
-  lio_mapping->Finish(log_dir);
   spinner.stop();
+  lio_mapping->Finish(log_dir);
 
 
   return 0;

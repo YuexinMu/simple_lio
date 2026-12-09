@@ -13,6 +13,9 @@ void PointCloudPreprocess::Set(LidarType lid_type, double bld, int pfilt_num) {
 
 void PointCloudPreprocess::Process(const livox_ros_driver::CustomMsg::ConstPtr &msg, PointCloudType::Ptr &pcl_out) {
   AviaHandler(msg);
+  cloud_out_.width = cloud_out_.size();
+  cloud_out_.height = 1;
+  cloud_out_.is_dense = true;
   *pcl_out = cloud_out_;
 }
 
@@ -27,54 +30,40 @@ void PointCloudPreprocess::Process(const sensor_msgs::PointCloud2::ConstPtr &msg
     break;
 
   default:
+    cloud_out_.clear();
     LOG(ERROR) << "Error LiDAR Type";
     break;
   }
+  cloud_out_.width = cloud_out_.size();
+  cloud_out_.height = 1;
+  cloud_out_.is_dense = true;
   *pcl_out = cloud_out_;
 }
 
 void PointCloudPreprocess::AviaHandler(const livox_ros_driver::CustomMsg::ConstPtr &msg) {
   cloud_out_.clear();
   cloud_full_.clear();
-  int plsize = msg->point_num;
-
-  cloud_out_.reserve(plsize);
-  cloud_full_.resize(plsize);
-
-  std::vector<bool> is_valid_pt(plsize, false);
-  std::vector<uint> index(plsize - 1);
-  for (uint i = 0; i < plsize - 1; ++i) {
-    index[i] = i + 1;  // 从1开始
-  }
-
-  std::for_each(std::execution::par_unseq, index.begin(), index.end(), [&](const uint &i) {
-    if ((msg->points[i].line < num_scans_) &&
-        ((msg->points[i].tag & 0x30) == 0x10 || (msg->points[i].tag & 0x30) == 0x00)) {
-      if (i % point_filter_num_ == 0) {
-        cloud_full_[i].x = msg->points[i].x;
-        cloud_full_[i].y = msg->points[i].y;
-        cloud_full_[i].z = msg->points[i].z;
-        cloud_full_[i].intensity = msg->points[i].reflectivity;
-        cloud_full_[i].curvature =
-            msg->points[i].offset_time /
-            float(1000000);  // use curvature as time of each laser points, curvature unit: ms
-
-        if ((abs(cloud_full_[i].x - cloud_full_[i - 1].x) > 1e-7) ||
-            (abs(cloud_full_[i].y - cloud_full_[i - 1].y) > 1e-7) ||
-            (abs(cloud_full_[i].z - cloud_full_[i - 1].z) > 1e-7) &&
-                (cloud_full_[i].x * cloud_full_[i].x + cloud_full_[i].y * cloud_full_[i].y +
-                     cloud_full_[i].z * cloud_full_[i].z >
-                 (blind_ * blind_))) {
-          is_valid_pt[i] = true;
-        }
-      }
-    }
-  });
-
-  for (uint i = 1; i < plsize; i++) {
-    if (is_valid_pt[i]) {
-      cloud_out_.points.push_back(cloud_full_[i]);
-    }
+  const size_t point_count = std::min<size_t>(msg->point_num, msg->points.size());
+  cloud_out_.reserve(point_count);
+  // Check source points directly: parallel reads of a half-filled cloud and
+  // writes to a packed vector<bool> were both unsafe in the original handler.
+  for (size_t i = 1; i < point_count; ++i) {
+    const auto& raw = msg->points[i];
+    if (i % point_filter_num_ != 0 || raw.line >= num_scans_ ||
+        ((raw.tag & 0x30) != 0x10 && (raw.tag & 0x30) != 0x00)) continue;
+    if (!std::isfinite(raw.x) || !std::isfinite(raw.y) || !std::isfinite(raw.z)) continue;
+    const double squared_range = raw.x * raw.x + raw.y * raw.y + raw.z * raw.z;
+    if (squared_range <= blind_ * blind_) continue;
+    const auto& previous = msg->points[i - 1];
+    if (std::abs(raw.x - previous.x) <= 1e-7 && std::abs(raw.y - previous.y) <= 1e-7 &&
+        std::abs(raw.z - previous.z) <= 1e-7) continue;
+    PointType point{};
+    point.x = raw.x;
+    point.y = raw.y;
+    point.z = raw.z;
+    point.intensity = raw.reflectivity;
+    point.curvature = raw.offset_time / 1e6f;  // nanoseconds -> milliseconds
+    cloud_out_.push_back(point);
   }
 }
 
@@ -98,7 +87,7 @@ void PointCloudPreprocess::Oust64Handler(const sensor_msgs::PointCloud2::ConstPt
     if (range < (blind_ * blind_)) continue;
 
     Eigen::Vector3d pt_vec;
-    PointType added_pt;
+    PointType added_pt{};
     added_pt.x = pl_orig.points[i].x;
     added_pt.y = pl_orig.points[i].y;
     added_pt.z = pl_orig.points[i].z;
@@ -119,6 +108,7 @@ void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::PointCloud2::Const
   pcl::PointCloud<velodyne_ros::Point> pl_orig;
   pcl::fromROSMsg(*msg, pl_orig);
   int plsize = pl_orig.points.size();
+  if (plsize == 0) return;
   cloud_out_.reserve(plsize);
 
   /*** These variables only works when no point timestamps given ***/
@@ -129,7 +119,9 @@ void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::PointCloud2::Const
   std::vector<float> time_last(num_scans_, 0.0);  // last offset time
   /*****************************************************************/
 
-  if (pl_orig.points[plsize - 1].time > 0) {
+  const bool has_point_time = std::any_of(msg->fields.begin(), msg->fields.end(),
+      [](const sensor_msgs::PointField& field) { return field.name == "time"; });
+  if (has_point_time && pl_orig.points[plsize - 1].time > 0) {
     given_offset_time_ = true;
   } else {
     given_offset_time_ = false;
@@ -145,7 +137,10 @@ void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::PointCloud2::Const
   }
 
   for (int i = 0; i < plsize; i++) {
-    PointType added_pt;
+    const auto& raw = pl_orig.points[i];
+    if (!std::isfinite(raw.x) || !std::isfinite(raw.y) || !std::isfinite(raw.z) ||
+        raw.ring >= num_scans_ || (given_offset_time_ && !std::isfinite(raw.time))) continue;
+    PointType added_pt{};
 
     added_pt.normal_x = 0;
     added_pt.normal_y = 0;
@@ -154,7 +149,7 @@ void PointCloudPreprocess::VelodyneHandler(const sensor_msgs::PointCloud2::Const
     added_pt.y = pl_orig.points[i].y;
     added_pt.z = pl_orig.points[i].z;
     added_pt.intensity = pl_orig.points[i].intensity;
-    added_pt.curvature = pl_orig.points[i].time * time_scale_;  // curvature unit: ms
+    added_pt.curvature = given_offset_time_ ? pl_orig.points[i].time * time_scale_ : 0.0f;  // curvature unit: ms
 
     if (!given_offset_time_) {
       int layer = pl_orig.points[i].ring;

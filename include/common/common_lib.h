@@ -113,7 +113,6 @@ struct PoseTime {
 
 constexpr double G_m_s2 = 9.81;  // Gravity const in GuangDong/China
 
-inline std::string DEBUG_FILE_DIR(const std::string &name) { return std::string(ROOT_DIR) + "log/" + name; }
 
 template <typename S>
 inline Eigen::Matrix<S, 3, 1> VecFromArray(const std::vector<double> &v) {
@@ -306,6 +305,7 @@ inline bool esti_plane(Eigen::Matrix<T, 4, 1> &pca_result, const PointVector &po
   }
 
   T n = normvec.norm();
+  if (!std::isfinite(n) || n < T(1e-8)) return false;
   pca_result(0) = normvec(0) / n;
   pca_result(1) = normvec(1) / n;
   pca_result(2) = normvec(2) / n;

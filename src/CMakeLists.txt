@@ -1,22 +1,5 @@
-add_library(${PROJECT_NAME}
-        lio.cpp
-        common/pointcloud_preprocess.cpp
-        common/utils.cpp
-        )
-
-add_dependencies(${PROJECT_NAME} livox_ros_driver_gencpp)
-
-target_link_libraries(${PROJECT_NAME}
-        ${catkin_LIBRARIES}
-        ${g2o_libs}
-        ${PCL_LIBRARIES}
-        ${PYTHON_LIBRARIES}
-        ${CSPARSE_LIBRARY}
-        ${CHOLMOD_LIBRARY}
-        ${CHOLMOD_LIBRARIES}
-        tbb
-        glog
-        yaml-cpp
-        )
-
-target_include_directories(${PROJECT_NAME} PRIVATE ${PYTHON_INCLUDE_DIRS})
+add_library(simple_lio SHARED
+  lio.cpp common/pointcloud_preprocess.cpp common/utils.cpp)
+add_dependencies(simple_lio livox_ros_driver_gencpp ${catkin_EXPORTED_TARGETS})
+target_link_libraries(simple_lio PUBLIC ${catkin_LIBRARIES} ${PCL_LIBRARIES}
+  ${GLOG_LIBRARIES} gflags Sophus::Sophus TBB::tbb)

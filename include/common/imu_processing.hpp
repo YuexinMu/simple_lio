@@ -7,12 +7,10 @@
 #include <sensor_msgs/PointCloud2.h>
 #include <cmath>
 #include <deque>
-#include <fstream>
 
 #include "common_lib.h"
 #include "so3_math.h"
 #include "use-ikfom.hpp"
-#include "utils.h"
 
 namespace simple_lio {
 constexpr int MAX_INI_COUNT = 20;
@@ -36,7 +34,6 @@ public:
   inline void Process(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 12, input_ikfom> &kf_state,
                PointCloudType::Ptr cur_pcl_un);
 
-  std::ofstream fout_imu_;
   Eigen::Matrix<double, 12, 12> Q_;
   Vec3d cov_acc_;
   Vec3d cov_gyr_;
@@ -94,6 +91,7 @@ void ImuProcess::Reset() {
   init_iter_num_ = 1;
   v_imu_.clear();
   IMUpose_.clear();
+  last_lidar_end_time_ = 0;
   last_imu_.reset(new sensor_msgs::Imu());
   cur_pcl_un_.reset(new PointCloudType());
 }
@@ -144,6 +142,11 @@ void ImuProcess::IMUInit(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 1
 
     N++;
   }
+  if (!mean_acc_.allFinite() || mean_acc_.norm() < 1e-6) {
+    ROS_WARN_THROTTLE(1.0, "Cannot initialize IMU gravity from zero acceleration");
+    N = 1;
+    return;
+  }
   state_ikfom init_state = kf_state.get_x();
   init_state.grav = S2(-mean_acc_ / mean_acc_.norm() * G_m_s2);
 
@@ -190,6 +193,10 @@ void ImuProcess::UndistortPcl(const MeasureGroup &meas, esekfom::esekf<state_ikf
   double dt = 0;
 
   input_ikfom in;
+  const auto& latest = v_imu.back();
+  in.acc << latest->linear_acceleration.x, latest->linear_acceleration.y, latest->linear_acceleration.z;
+  in.acc *= G_m_s2 / mean_acc_.norm();
+  in.gyro << latest->angular_velocity.x, latest->angular_velocity.y, latest->angular_velocity.z;
   for (auto it_imu = v_imu.begin(); it_imu < (v_imu.end() - 1); it_imu++) {
     auto &&head = *(it_imu);
     auto &&tail = *(it_imu + 1);
@@ -291,7 +298,7 @@ void ImuProcess::Process(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 1
     return;
   }
 
-  assert(meas.lidar_ != nullptr);
+  if (!meas.lidar_ || !cur_pcl_un) return;
 
   if (imu_need_init_) {
     /// The very first lidar frame
@@ -300,6 +307,7 @@ void ImuProcess::Process(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 1
     imu_need_init_ = true;
 
     last_imu_ = meas.imu_.back();
+    last_lidar_end_time_ = meas.lidar_end_time_;
 
     state_ikfom imu_state = kf_state.get_x();
     if (init_iter_num_ > MAX_INI_COUNT) {
@@ -309,13 +317,11 @@ void ImuProcess::Process(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 1
       cov_acc_ = cov_acc_scale_;
       cov_gyr_ = cov_gyr_scale_;
       LOG(INFO) << "IMU Initial Done";
-      fout_imu_.open(DEBUG_FILE_DIR("imu_.txt"), std::ios::out);
     }
 
     return;
   }
   UndistortPcl(meas, kf_state, *cur_pcl_un);
-  //  Timer::Evaluate([&, this]() { UndistortPcl(meas, kf_state, *cur_pcl_un); }, "Undistort Pcl");
 }
 
 }  // namespace simple_lio
