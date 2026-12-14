@@ -1,6 +1,8 @@
 # ROS 2 node parameters. Set topics and extrinsics for your sensors.
 /**:
   ros__parameters:
+    common:
+      sensor_qos: reliable  # Use best_effort for drivers that publish best-effort data.
     lio_base:
       lidar_topic: /ouster/points
       imu_topic: /ouster/imu

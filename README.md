@@ -97,7 +97,9 @@ The default configuration publishes IMU/body odometry in `camera_init`, with `bo
 | `/cloud_registered_imu` | `sensor_msgs/msg/PointCloud2` | Body-frame points |
 | `/scan_imu` | `sensor_msgs/msg/LaserScan` | 2D projection |
 
-Sensor subscriptions use best-effort, volatile QoS and accept reliable bag publishers as well. Output publishers are reliable. Paths additionally use transient-local durability; a subscriber requesting it receives the latest path even when it connects after processing. Pose, point-cloud, and TF timestamps come from the scan end time.
+LiDAR and IMU subscriptions default to reliable, volatile QoS for complete bag playback. Set `common.sensor_qos: best_effort` in the YAML when using sensor drivers that publish best-effort data; reliable subscribers cannot connect to best-effort publishers. A best-effort subscriber can connect to a reliable bag publisher, but may still lose scans or IMU samples and degrade odometry. On shutdown, the node reports received LiDAR/IMU counts and output pose counts for checking playback completeness.
+
+Output publishers are reliable. Paths additionally use transient-local durability; a subscriber requesting it receives the latest path even when it connects after processing. Pose, point-cloud, and TF timestamps come from the scan end time.
 
 ### Parameters
 

@@ -460,6 +460,10 @@ void lio::ObsModel(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
 }
 
 void lio::Finish() {
+  if (initialized_) {
+    RCLCPP_INFO(node_->get_logger(), "Input received: %d LiDAR scans, %d IMU samples; output: %d poses",
+                scan_count_, publish_count_, frame_num_);
+  }
   initialized_ = false;
   sub_pcl_.reset();
 #ifdef SIMPLE_LIO_WITH_LIVOX
@@ -777,9 +781,12 @@ void lio::MapIncremental(){
 }
 
 void lio::SubAndPubToROS(const rclcpp::Node::SharedPtr& node) {
-  // Best-effort subscribers accept both reliable bags and sensor publishers.
-  auto lidar_qos = rclcpp::SensorDataQoS().keep_last(100);
-  auto imu_qos = rclcpp::SensorDataQoS().keep_last(2000);
+  // Bag playback needs reliable delivery; best-effort sensor drivers can opt in
+  // explicitly. A reliable writer alone does not prevent loss at a best-effort reader.
+  const auto reliability = Parameter<std::string>(node, "common.sensor_qos", "reliable");
+  auto lidar_qos = SensorQoS(reliability, 100);
+  auto imu_qos = SensorQoS(reliability, 2000);
+  RCLCPP_INFO(node->get_logger(), "LiDAR/IMU input QoS: %s", reliability.c_str());
   if (preprocess_->GetLidarType() == LidarType::AVIA) {
 #ifdef SIMPLE_LIO_WITH_LIVOX
     sub_livox_ = node->create_subscription<livox_ros_driver2::msg::CustomMsg>(

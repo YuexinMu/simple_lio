@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <stdexcept>
 #include <type_traits>
 #include <rclcpp/rclcpp.hpp>
 
@@ -24,5 +25,12 @@ T Parameter(const rclcpp::Node::SharedPtr& node, const std::string& name,
 
 inline rclcpp::Time TimeFromSeconds(double seconds) {
   return rclcpp::Time(static_cast<int64_t>(std::llround(seconds * 1e9)), RCL_ROS_TIME);
+}
+
+inline rclcpp::QoS SensorQoS(const std::string& reliability, size_t depth) {
+  auto qos = rclcpp::QoS(rclcpp::KeepLast(depth)).durability_volatile();
+  if (reliability == "reliable") return qos.reliable();
+  if (reliability == "best_effort") return qos.best_effort();
+  throw std::invalid_argument("common.sensor_qos must be 'reliable' or 'best_effort'");
 }
 }  // namespace simple_lio
